@@ -1,10 +1,12 @@
 """Crash and transfer controls. All data is synthetic. No device required."""
 import hashlib
+from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -129,7 +131,7 @@ class RecoveryTests(unittest.TestCase):
         source_record(self.source).unlink()
         self.reject("Missing source evidence")
         with self.assertRaisesRegex(ValueError, "sidecars require"):
-            convert.convert(self.source, self.target, archive_only=True)
+            device.inspect_unverified(self.source)
         self.assertEqual(self.source.read_bytes(), original)
 
     def test_malformed_snapshots(self):
@@ -150,13 +152,21 @@ class RecoveryTests(unittest.TestCase):
         original = receipt.read_bytes()
         receipt.unlink()
         self.reject("Missing source evidence")
-        proof = convert.convert(self.source, self.target, archive_only=True)
-        self.assertEqual(proof["scope"], "archive-only")
-        self.target.unlink()
+        report = io.StringIO()
+        with redirect_stdout(report):
+            device.inspect_unverified(self.source)
+        self.assertIn("UNVERIFIED bare archive, books=1", report.getvalue())
+        self.assertFalse(self.target.exists())
+        for flags in ([], ["--archive-only"]):
+            run = subprocess.run([sys.executable, convert.__file__, *flags, self.source, self.target],
+                                 capture_output=True, text=True, check=False)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("unrecognized arguments" if flags else "Missing source evidence", run.stderr)
+            self.assertFalse(self.target.exists())
         receipt.write_bytes(original[:65] + b"f" * 64 + b"\n")
         self.reject("both source observations")
         with self.assertRaisesRegex(ValueError, "both source observations"):
-            convert.convert(self.source, self.target, archive_only=True)
+            device.inspect_unverified(self.source)
 
     def test_capture_measures_source_twice_and_keeps_unverified_bytes(self):
         data = produce(self.root).read_bytes()

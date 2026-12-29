@@ -76,7 +76,17 @@ def digest(state):
     return hashlib.sha256(blob).hexdigest()
 
 
+def inspect_unverified(path):
+    # No state digest, export or upgrade result can be produced by this path.
+    with snapshot(path, archive_only=True) as (_, _, db):
+        count = db.execute("SELECT count(*) FROM books").fetchone()[0]
+        print(f"UNVERIFIED bare archive, books={count}. Committed state unknown.")
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--inspect-unverified":
+        inspect_unverified(sys.argv[2])
+        return
     if len(sys.argv) == 4 and sys.argv[1] in ("--capture-legacy", "--capture-update"):
         capture(sys.argv[2], sys.argv[3], sys.argv[1] == "--capture-legacy")
         return

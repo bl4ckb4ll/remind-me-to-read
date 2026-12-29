@@ -106,8 +106,10 @@ rolls back an interrupted transaction with its journal or reads the committed
 WAL state and reconstructs shared memory. The original is never opened for
 writing. Run the independent checked Ithon comparator with `--require-source`,
 the TAR and the ZIP. A source match alone does not certify a usable restore.
-An older bare database can be examined using `--archive-only` for diagnostics.
-That mode refuses unpaired sidecars and gives no upgrade clearance.
+Every portable conversion requires the source record, even when no sidecar is
+present. An unwitnessed TAR could have lost the journal entirely. For counts
+only, `ci/device-state.py --inspect-unverified` accepts a bare legacy TAR. This
+mode refuses unpaired sidecars, produces no ZIP and gives no upgrade clearance.
 
 Once the old TAR and its source record have been verified and saved in
 **two independent external copies**, convert a working copy to the new

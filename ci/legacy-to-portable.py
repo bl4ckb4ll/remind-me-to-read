@@ -101,13 +101,13 @@ def append_bytes(archive, name, length_limit, source):
     }, first_sha1.hexdigest()
 
 
-def convert(source_path, output_path, *, archive_only=False):
+def convert(source_path, output_path):
     output = Path(output_path)
     if output.exists() or Path(str(output) + ".partial").exists():
         fail("refusing to overwrite any existing rescue conversion")
     temp_output = Path(str(output) + ".partial")
     try:
-        with snapshot(source_path, archive_only=archive_only) as (source, members, connection):
+        with snapshot(source_path) as (source, members, connection):
             connection.row_factory = sqlite3.Row
             database = legacy_database(connection)
             used = set()
@@ -187,7 +187,7 @@ def convert(source_path, output_path, *, archive_only=False):
         with output.open("rb") as final_file:
             final_sha = hashlib.file_digest(final_file, "sha256").hexdigest()
         return {
-            "scope": "archive-only" if archive_only else "source-matched",
+            "scope": "source-matched",
             "books": len(database["books"]),
             "private_file_count": len(used),
             "bookmarks": len(database["bookmarks"]),
@@ -204,11 +204,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("verified_legacy_tar")
     ap.add_argument("new_portable_zip")
-    ap.add_argument("--archive-only", action="store_true",
-                    help="unqualified bare-database fixture conversion, never an upgrade check")
     args = ap.parse_args()
     try:
-        print(json.dumps(convert(args.verified_legacy_tar, args.new_portable_zip, archive_only=args.archive_only),
+        print(json.dumps(convert(args.verified_legacy_tar, args.new_portable_zip),
                          sort_keys=True))
     except (OSError, ValueError, sqlite3.DatabaseError, tarfile.TarError,
             zipfile.BadZipFile) as error:
