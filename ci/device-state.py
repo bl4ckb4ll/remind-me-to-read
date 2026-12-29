@@ -1,75 +1,48 @@
 #!/usr/bin/env python3
 """Independent *host-side* logical comparison of pre/post Android update snapshots.
 
-Snapshots are from "adb exec-out run-as PACKAGE tar -cf - databases files".
+Snapshots are captured after force-stop with detached source observations.
 Never restore or mutate the user's phone here.
 """
 import hashlib
 import json
 import pathlib
-import sqlite3
+from reading_snapshot import capture, snapshot
 import sys
-import tarfile
-import tempfile
 
 TABLES = ("books", "bookmarks", "sessions", "readera_positions")
 
 
 def examine(tar_path, legacy=False):
-    with tempfile.TemporaryDirectory(prefix="rmr-logical-state-") as directory:
-        root = pathlib.Path(directory)
+    with snapshot(tar_path) as (archive, members, connection):
         file_hashes = {}
-        database_files = {}
-        with tarfile.open(tar_path, "r:*") as archive:
-            for member in archive:
-                name = member.name.removeprefix("./")
-                if not member.isfile():
-                    continue
-                if name in ("databases/reading.sqlite", "databases/reading.sqlite-wal",
-                            "databases/reading.sqlite-shm", "databases/reading.sqlite-journal"):
-                    if name in database_files:
-                        raise ValueError("Duplicate SQLite component")
-                    f = archive.extractfile(member)
-                    target = root / name.split("/")[-1]
-                    with target.open("wb") as out:
-                        while block := f.read(131072):
-                            out.write(block)
-                    database_files[name] = str(target)
-                elif name.startswith("files/epubs/"):
-                    if "/" in name[len("files/epubs/"):]:
-                        raise ValueError("Unexpected nested private book path")
-                    source = archive.extractfile(member)
-                    digest = hashlib.sha256()
-                    while block := source.read(131072):
-                        digest.update(block)
-                    if name in file_hashes:
-                        raise ValueError("Duplicate private book")
-                    file_hashes[name] = digest.hexdigest()
+        for name, member in members.items():
+            if name.startswith("files/epubs/"):
+                if "/" in name[len("files/epubs/"):]:
+                    raise ValueError("Unexpected nested private book path")
+                source = archive.extractfile(member)
+                digest = hashlib.sha256()
+                while block := source.read(131072):
+                    digest.update(block)
+                if name in file_hashes:
+                    raise ValueError("Duplicate private book")
+                file_hashes[name] = digest.hexdigest()
 
-        database = database_files.get("databases/reading.sqlite")
-        if not database:
-            raise ValueError("Missing private reading.sqlite; refuse update acceptance")
-        # Only the newly extracted copy may be written during SQLite recovery.
-        mode = "rw" if "databases/reading.sqlite-journal" in database_files else "ro"
-        connection = sqlite3.connect(f"{pathlib.Path(database).as_uri()}?mode={mode}", uri=True)
-        try:
-            rows = {}
-            version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if legacy and version not in (1, 2, 3):
-                raise ValueError("Unknown legacy private SQLite schema")
-            for table in TABLES:
-                key = "sha1" if table == "readera_positions" else "id"
-                columns = [r[1] for r in connection.execute(f"PRAGMA table_info({table})")]
-                if not columns:
-                    if legacy and ((table == "readera_positions" and version < 3)
-                                   or (table == "bookmarks" and version == 1)):
-                        rows[table] = []
-                        continue
-                    raise ValueError(f"Missing database table {table}")
-                rows[table] = [dict(zip(columns, row)) for row in
-                               connection.execute(f"SELECT * FROM {table} ORDER BY {key}")]
-        finally:
-            connection.close()
+        rows = {}
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if legacy and version not in (1, 2, 3):
+            raise ValueError("Unknown legacy private SQLite schema")
+        for table in TABLES:
+            key = "sha1" if table == "readera_positions" else "id"
+            columns = [r[1] for r in connection.execute(f"PRAGMA table_info({table})")]
+            if not columns:
+                if legacy and ((table == "readera_positions" and version < 3)
+                               or (table == "bookmarks" and version == 1)):
+                    rows[table] = []
+                    continue
+                raise ValueError(f"Missing database table {table}")
+            rows[table] = [dict(zip(columns, row)) for row in
+                           connection.execute(f"SELECT * FROM {table} ORDER BY {key}")]
         # Every saved EPUB/TXT path must have actual bytes in the archive.
         for book in rows["books"]:
             if book["kind"] != 1:
@@ -104,6 +77,9 @@ def digest(state):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] in ("--capture-legacy", "--capture-update"):
+        capture(sys.argv[2], sys.argv[3], sys.argv[1] == "--capture-legacy")
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--verify-legacy":
         state = examine(sys.argv[2], legacy=True)
         print(f"verified_legacy_archive_state_sha256={digest(state)}")

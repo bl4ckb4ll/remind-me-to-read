@@ -50,13 +50,13 @@ adb -s "$serial" exec-out cat "$installed" > "$work/installed.apk"
 # The already installed app must be a debuggable build so run-as can read it.
 # A host-side Python verifier requires EPUB, TXT, paper, positions, marks, sessions.
 adb -s "$serial" shell am force-stop "$package" >/dev/null
-adb -s "$serial" exec-out run-as "$package" tar -cf - databases files > "$work/before.tar"
+python3 ci/device-state.py --capture-update "$serial" "$work/before.tar"
 python3 ci/device-state.py "$work/before.tar"
 
 # Never pass -d, -t or any uninstall/data-clearing flag.
 adb -s "$serial" install -r "$candidate"
 adb -s "$serial" shell am force-stop "$package" >/dev/null
-adb -s "$serial" exec-out run-as "$package" tar -cf - databases files > "$work/after.tar"
+python3 ci/device-state.py --capture-update "$serial" "$work/after.tar"
 python3 ci/device-state.py "$work/before.tar" "$work/after.tar"
 printf 'device=%s\tabi=%s\tserial=%s\tcandidate_sha256=%s\tcert_sha256=%s\tresult=PASS\n' \
     "$device" "$abi" "$serial" "$(sha256sum "$candidate" | cut -d ' ' -f1)" "$expected"

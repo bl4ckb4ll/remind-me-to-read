@@ -12,7 +12,7 @@ import os
 from pathlib import Path, PurePosixPath
 import sqlite3
 import tarfile
-import tempfile
+from reading_snapshot import snapshot
 import zipfile
 
 DB_COLUMNS = {
@@ -43,24 +43,6 @@ MAX_BOOKS = 10000
 
 def fail(message):
     raise ValueError(message)
-
-
-def tar_members(archive):
-    indexed = {}
-    for member in archive.getmembers():
-        name = member.name.removeprefix("./")
-        parts = PurePosixPath(name).parts
-        if name.startswith("/") or ".." in parts:
-            fail("unsafe legacy TAR path")
-        if not member.isfile():
-            continue
-        if name in indexed:
-            fail("duplicate legacy TAR entry: " + name)
-        indexed[name] = member
-    for required in ("databases/reading.sqlite",):
-        if required not in indexed:
-            fail("legacy TAR is missing private reading.sqlite")
-    return indexed
 
 
 def legacy_database(connection):
@@ -119,36 +101,15 @@ def append_bytes(archive, name, length_limit, source):
     }, first_sha1.hexdigest()
 
 
-def convert(source_path, output_path):
+def convert(source_path, output_path, *, archive_only=False):
     output = Path(output_path)
     if output.exists() or Path(str(output) + ".partial").exists():
         fail("refusing to overwrite any existing rescue conversion")
     temp_output = Path(str(output) + ".partial")
     try:
-        with tarfile.open(source_path, "r:*") as source:
-            members = tar_members(source)
-            with tempfile.TemporaryDirectory(prefix="reading-sqlite-rescue-") as directory:
-                root = Path(directory)
-                for basename in ("reading.sqlite", "reading.sqlite-wal", "reading.sqlite-shm",
-                                 "reading.sqlite-journal"):
-                    path = "databases/" + basename
-                    if path not in members:
-                        continue
-                    entry = members[path]
-                    if entry.size > MAX_DB:
-                        fail("legacy SQLite component exceeds rescue profile")
-                    destination = root / basename
-                    with source.extractfile(entry) as inp, destination.open("wb") as out:
-                        while data := inp.read(16384):
-                            out.write(data)
-                # Let SQLite roll back interrupted writes in this disposable copy only.
-                mode = "rw" if "databases/reading.sqlite-journal" in members else "ro"
-                connection = sqlite3.connect(f"{(root / 'reading.sqlite').as_uri()}?mode={mode}", uri=True)
-                connection.row_factory = sqlite3.Row
-                try:
-                    database = legacy_database(connection)
-                finally:
-                    connection.close()
+        with snapshot(source_path, archive_only=archive_only) as (source, members, connection):
+            connection.row_factory = sqlite3.Row
+            database = legacy_database(connection)
             used = set()
             total = 0
             file_list = []
@@ -226,6 +187,7 @@ def convert(source_path, output_path):
         with output.open("rb") as final_file:
             final_sha = hashlib.file_digest(final_file, "sha256").hexdigest()
         return {
+            "scope": "archive-only" if archive_only else "source-matched",
             "books": len(database["books"]),
             "private_file_count": len(used),
             "bookmarks": len(database["bookmarks"]),
@@ -242,9 +204,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("verified_legacy_tar")
     ap.add_argument("new_portable_zip")
+    ap.add_argument("--archive-only", action="store_true",
+                    help="unqualified bare-database fixture conversion, never an upgrade check")
     args = ap.parse_args()
     try:
-        print(json.dumps(convert(args.verified_legacy_tar, args.new_portable_zip),
+        print(json.dumps(convert(args.verified_legacy_tar, args.new_portable_zip, archive_only=args.archive_only),
                          sort_keys=True))
     except (OSError, ValueError, sqlite3.DatabaseError, tarfile.TarError,
             zipfile.BadZipFile) as error:

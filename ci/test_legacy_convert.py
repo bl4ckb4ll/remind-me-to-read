@@ -25,6 +25,12 @@ TITLE_FIELDS = {"title", "author", "epub_path", "source_uri", "source_sha1",
 SAMPLE_BYTES = b"Sample ASCII and UTF-8 reading content\n"
 
 
+def record_fixture(archive):
+    # Detached observations for a known synthetic source, before any transport fault.
+    Path(str(archive) + ".source.sha256").write_bytes(
+        (hashlib.sha256(archive.read_bytes()).hexdigest() + "\n").encode() * 2)
+
+
 def produce(root, version=3, no_book=False, bad_sha=False, orphan=False):
     dbfile = root / "reading.sqlite"
     database = sqlite3.connect(dbfile)
@@ -73,6 +79,7 @@ def produce(root, version=3, no_book=False, bad_sha=False, orphan=False):
             info = tarfile.TarInfo(name)
             info.size = len(data)
             writer.addfile(info, io.BytesIO(data))
+    record_fixture(archive)
     return archive
 
 
@@ -122,6 +129,7 @@ class LegacyMigrationTests(unittest.TestCase):
                 info = tarfile.TarInfo("files/epubs/sample.txt")
                 info.size = len(SAMPLE_BYTES)
                 archive.addfile(info, io.BytesIO(SAMPLE_BYTES))
+            record_fixture(snapshot)
             bare = device_state.examine(snapshot, legacy=True)
             # A main file identical to the expected result would hide a missing sidecar.
             self.assertEqual(bare["tables"]["books"][0]["chapter"], 0 if commit_wal else 9)
@@ -131,6 +139,7 @@ class LegacyMigrationTests(unittest.TestCase):
         finally:
             connection.rollback()
             connection.close()
+        record_fixture(snapshot)
         return original, snapshot
 
     def test_interrupted_write_recovers_last_commit(self):
