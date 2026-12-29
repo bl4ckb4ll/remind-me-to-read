@@ -16,6 +16,10 @@ spec = importlib.util.spec_from_file_location("legacy_converter", script)
 convert = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(convert)
 
+state_spec = importlib.util.spec_from_file_location("device_state", script.with_name("device-state.py"))
+device_state = importlib.util.module_from_spec(state_spec)
+state_spec.loader.exec_module(device_state)
+
 TITLE_FIELDS = {"title", "author", "epub_path", "source_uri", "source_sha1",
                 "label", "sha1", "filename", "raw_position"}
 SAMPLE_BYTES = b"Sample ASCII and UTF-8 reading content\n"
@@ -94,6 +98,69 @@ class LegacyMigrationTests(unittest.TestCase):
             self.assertIsNone(records["books"][0]["source_uri"])
             self.assertEqual(records["sessions"][0]["seconds"], 20)
         self.assertTrue(old.exists(), "original rescue TAR must survive conversion")
+
+    def snapshot_transaction(self, *, commit_wal):
+        original = produce(self.root)
+        db = self.root / "reading.sqlite"
+        connection = sqlite3.connect(db)
+        try:
+            mode = "WAL" if commit_wal else "DELETE"
+            self.assertEqual(connection.execute("PRAGMA journal_mode=" + mode).fetchone()[0].upper(), mode)
+            connection.execute("PRAGMA cache_size=2")
+            connection.execute("PRAGMA cache_spill=1")
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("UPDATE books SET chapter=9")
+            connection.execute("UPDATE bookmarks SET page=5")
+            connection.execute("UPDATE sessions SET seconds=7")
+            connection.execute("UPDATE readera_positions SET ratio=0.625")
+            if commit_wal:
+                connection.commit()
+            # Freeze the files before close can roll back or checkpoint.
+            snapshot = self.root / "snapshot.tar"
+            with tarfile.open(snapshot, "w") as archive:
+                archive.add(db, arcname="databases/reading.sqlite")
+                info = tarfile.TarInfo("files/epubs/sample.txt")
+                info.size = len(SAMPLE_BYTES)
+                archive.addfile(info, io.BytesIO(SAMPLE_BYTES))
+            bare = device_state.examine(snapshot, legacy=True)
+            # A main file identical to the expected result would hide a missing sidecar.
+            self.assertEqual(bare["tables"]["books"][0]["chapter"], 0 if commit_wal else 9)
+            with tarfile.open(snapshot, "a") as archive:
+                for suffix in (("-wal", "-shm") if commit_wal else ("-journal",)):
+                    archive.add(str(db) + suffix, arcname="databases/reading.sqlite" + suffix)
+        finally:
+            connection.rollback()
+            connection.close()
+        return original, snapshot
+
+    def test_interrupted_write_recovers_last_commit(self):
+        original, snapshot = self.snapshot_transaction(commit_wal=False)
+        before = snapshot.read_bytes()
+        expected = device_state.examine(original, legacy=True)
+        self.assertEqual(device_state.examine(snapshot, legacy=True), expected)
+        convert.convert(snapshot, self.output)
+        with zipfile.ZipFile(self.output) as archive:
+            data = json.loads(archive.read("database.json"))
+            self.assertEqual(archive.read("books/1.txt"), SAMPLE_BYTES)
+            self.assertEqual(data["books"][0]["chapter"], 0)
+            self.assertEqual(data["bookmarks"][0]["page"], 0)
+            self.assertEqual(data["sessions"][0]["seconds"], 20)
+            self.assertEqual(data["readera_positions"][0]["ratio"], 0.75)
+        self.assertEqual(snapshot.read_bytes(), before)
+
+    def test_committed_wal_changes_survive(self):
+        _, snapshot = self.snapshot_transaction(commit_wal=True)
+        before = snapshot.read_bytes()
+        state = device_state.examine(snapshot, legacy=True)
+        convert.convert(snapshot, self.output)
+        with zipfile.ZipFile(self.output) as archive:
+            data = json.loads(archive.read("database.json"))
+        for rows in (data, state["tables"]):
+            self.assertEqual(rows["books"][0]["chapter"], 9)
+            self.assertEqual(rows["bookmarks"][0]["page"], 5)
+            self.assertEqual(rows["sessions"][0]["seconds"], 7)
+            self.assertEqual(rows["readera_positions"][0]["ratio"], 0.625)
+        self.assertEqual(snapshot.read_bytes(), before)
 
     def test_v2_known_schema_upgrade_not_a_guess(self):
         old = produce(self.root, version=2)

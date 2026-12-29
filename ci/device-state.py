@@ -26,7 +26,9 @@ def examine(tar_path, legacy=False):
                 if not member.isfile():
                     continue
                 if name in ("databases/reading.sqlite", "databases/reading.sqlite-wal",
-                            "databases/reading.sqlite-shm"):
+                            "databases/reading.sqlite-shm", "databases/reading.sqlite-journal"):
+                    if name in database_files:
+                        raise ValueError("Duplicate SQLite component")
                     f = archive.extractfile(member)
                     target = root / name.split("/")[-1]
                     with target.open("wb") as out:
@@ -47,7 +49,9 @@ def examine(tar_path, legacy=False):
         database = database_files.get("databases/reading.sqlite")
         if not database:
             raise ValueError("Missing private reading.sqlite; refuse update acceptance")
-        connection = sqlite3.connect(f"file:{pathlib.Path(database).as_posix()}?mode=ro", uri=True)
+        # Only the newly extracted copy may be written during SQLite recovery.
+        mode = "rw" if "databases/reading.sqlite-journal" in database_files else "ro"
+        connection = sqlite3.connect(f"{pathlib.Path(database).as_uri()}?mode={mode}", uri=True)
         try:
             rows = {}
             version = connection.execute("PRAGMA user_version").fetchone()[0]

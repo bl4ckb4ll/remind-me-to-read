@@ -129,7 +129,8 @@ def convert(source_path, output_path):
             members = tar_members(source)
             with tempfile.TemporaryDirectory(prefix="reading-sqlite-rescue-") as directory:
                 root = Path(directory)
-                for basename in ("reading.sqlite", "reading.sqlite-wal", "reading.sqlite-shm"):
+                for basename in ("reading.sqlite", "reading.sqlite-wal", "reading.sqlite-shm",
+                                 "reading.sqlite-journal"):
                     path = "databases/" + basename
                     if path not in members:
                         continue
@@ -140,7 +141,9 @@ def convert(source_path, output_path):
                     with source.extractfile(entry) as inp, destination.open("wb") as out:
                         while data := inp.read(16384):
                             out.write(data)
-                connection = sqlite3.connect(f"file:{root / 'reading.sqlite'}?mode=ro", uri=True)
+                # Let SQLite roll back interrupted writes in this disposable copy only.
+                mode = "rw" if "databases/reading.sqlite-journal" in members else "ro"
+                connection = sqlite3.connect(f"{(root / 'reading.sqlite').as_uri()}?mode={mode}", uri=True)
                 connection.row_factory = sqlite3.Row
                 try:
                     database = legacy_database(connection)
