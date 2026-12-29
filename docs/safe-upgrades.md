@@ -83,8 +83,35 @@ If `run-as` fails (for example, if the installed APK was not debuggable),
 **stop**. Do not assume the TXT report, an Android cloud backup
 (`allowBackup=false`) or changing the certificate can recover private data.
 
-Once the old TAR has been verified and saved in **two independent external
-copies**, convert a working copy to the new portable format:
+### Interrupted writes and evidence of capture
+
+Keep the installed app and original capture together until verification succeeds.
+The capture helper measures the full TAR stream on the stopped phone, copies it
+in binary mode, and measures the stream again on the phone. Both measurements
+must match the received bytes. The companion file named `RESCUE.tar.source.sha256`
+holds those two lowercase hashes, each followed by a newline. Retain it separately
+from the TAR in both external copies. Treat a missing record or unstable TAR
+stream as a failed capture. Preserve any unverified bytes and recapture under a
+new filename. Never manufacture a record by hashing a TAR after the fact.
+
+The record must come from a trusted capture. It detects transfer damage,
+including an omitted, replaced or shortened journal. It cannot authenticate
+itself, detect pre-existing device damage, or prove an app stayed stopped if
+something else restarted it. SQLite integrity checks alone cannot tell which
+journal belongs to a database. Even two different histories can have the
+same main file after an interruption.
+
+Verification, conversion and update comparisons use private copies. SQLite
+rolls back an interrupted transaction with its journal or reads the committed
+WAL state and reconstructs shared memory. The original is never opened for
+writing. Run the independent checked Ithon comparator with `--require-source`,
+the TAR and the ZIP. A source match alone does not certify a usable restore.
+An older bare database can be examined using `--archive-only` for diagnostics.
+That mode refuses unpaired sidecars and gives no upgrade clearance.
+
+Once the old TAR and its source record have been verified and saved in
+**two independent external copies**, convert a working copy to the new
+portable format:
 
 ```sh
 python3 ci/legacy-to-portable.py ./c67-reading-rescue.tar ./c67-complete.zip
